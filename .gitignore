@@ -1,0 +1,68 @@
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Node / Vite
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+.idea/
+.metadata
+**/android/.gradle/
+**/android/local.properties
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/flutter_export_environment.sh
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs, temporary & coverage files
+*.log
+*.tmp
+*.bak
+*.swp
+.coverage
+htmlcov/
+coverage/
+
+# Local databases, dumps & keys
+*.sql
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.key
+*.pem
+*.jks
+*.p12
+*.keystore
+
+# Uploaded scanned documents
+backend/uploads/
+
+# Downloaded OCR language data
+backend/tessdata/
+
+# Per-environment Firebase configuration and service-account credentials
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+firebase-config.json

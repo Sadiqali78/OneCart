@@ -1,0 +1,198 @@
+name: OneCart OMS CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  POSTGRES_HOST: 127.0.0.1
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: onecart
+  POSTGRES_PASSWORD: onecart
+  POSTGRES_DB: onecart_oms
+  JWT_SECRET: ci-only-onecart-jwt-secret-min-32-chars
+  OTP_SECRET: ci-only-onecart-otp-secret-min-32-chars
+  ALLOW_TEST_PAYMENT_FIXTURES: "true"
+
+jobs:
+  backend-tests:
+    name: Backend Tests (PostgreSQL + Pytest)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: onecart
+          POSTGRES_PASSWORD: onecart
+          POSTGRES_DB: onecart_oms
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U onecart -d onecart_oms"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Ensure test database exists
+        env:
+          PGPASSWORD: onecart
+        run: |
+          psql -h 127.0.0.1 -U onecart -d onecart_oms -tc "SELECT 1 FROM pg_database WHERE datname = 'onecart_oms_test'" | grep -q 1 \
+            || psql -h 127.0.0.1 -U onecart -d onecart_oms -c "CREATE DATABASE onecart_oms_test;"
+
+      - name: Run Alembic migrations
+        run: alembic upgrade head
+
+      - name: Seed demo data twice (idempotency check)
+        run: |
+          python -m app.seed
+          python -m app.seed
+
+      - name: Run pytest suite
+        run: pytest -v
+
+  admin-web-build:
+    name: Admin Web Build (React + Vite + TS)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/admin-web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/admin-web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check and build
+        run: npm run build
+
+  flutter-customer:
+    name: Customer Flutter Analyze & Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/customer-mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
+
+  flutter-courier:
+    name: Courier Flutter Analyze & Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/courier-mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
+
+  dispatch-e2e:
+    name: E2E Admin -> Courier Dispatch & AI Verification
+    needs: backend-tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: onecart
+          POSTGRES_PASSWORD: onecart
+          POSTGRES_DB: onecart_oms
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U onecart -d onecart_oms"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Migrate and seed database
+        working-directory: backend
+        run: |
+          alembic upgrade head
+          python -m app.seed
+
+      - name: Start FastAPI server and run E2E dispatch verifier
+        run: |
+          python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 > /tmp/onecart-api.log 2>&1 &
+          API_PID=$!
+          trap "kill $API_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/health
+
+          python scripts/verify-dispatch-e2e.py --base-url http://127.0.0.1:8000
+          python scripts/verify-dispatch-e2e.py --base-url http://127.0.0.1:8000 --auto-accept
+
+      - name: Dump API log on failure
+        if: failure()
+        run: cat /tmp/onecart-api.log || true
